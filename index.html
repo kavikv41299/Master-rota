@@ -508,6 +508,7 @@
                         <i class="fa-solid fa-cloud-arrow-up mr-1"></i>
                         Save
                     </button>
+                    <button id="auto-save-button" onclick="app.toggleAutoSave()" aria-pressed="true" title="Check for changes every 30 minutes in Admin Mode" class="hidden px-3 py-2 rounded-lg bg-slate-700 hover:bg-slate-600 text-sm font-medium">Auto-save: ON</button>
                     <button
                         onclick="app.refreshData()"
                         class="px-3 py-2 rounded-lg bg-slate-700 hover:bg-slate-600 text-sm font-medium"
@@ -676,6 +677,15 @@
             </div>
         </section>
 
+        <!-- ADMIN TEAM LOG -->
+        <section id="team-log-section" class="hidden no-print bg-white rounded-xl shadow-sm border border-slate-200 overflow-hidden">
+            <div class="p-4 border-b flex flex-wrap justify-between items-center gap-3">
+                <div><h2 class="font-bold text-slate-900">Team Activity Log</h2><p class="text-xs text-slate-500">Record overtime, sickness, lateness and other notes for the selected month. Add multiple entries per employee.</p></div>
+                <span class="text-xs text-slate-500">Use Save at the top to save your log.</span>
+            </div>
+            <div class="overflow-x-auto"><table class="w-full min-w-[700px] text-sm"><thead class="bg-slate-50 text-left text-slate-600"><tr><th class="p-3 w-1/4">Employee</th><th colspan="3" class="p-3"><div class="grid grid-cols-[30%_minmax(0,1fr)_110px] gap-3"><span>Category</span><span>Notes</span><span>Action</span></div></th></tr></thead><tbody id="team-log-body"></tbody></table></div>
+        </section>
+
         <!-- MONTHLY NOTES SECTION -->
         <section id="monthly-notes-section" class="hidden bg-white rounded-xl shadow-sm border border-slate-200 p-5">
             <div class="flex items-center justify-between mb-3">
@@ -683,7 +693,7 @@
                     <h2 class="font-bold text-slate-900">Monthly Important Notes</h2>
                     <p class="text-xs text-slate-500">Add reminders or important notes specific to the active month.</p>
                 </div>
-                <span id="notes-status" class="text-xs text-slate-400">Auto-saves on change</span>
+                <span id="notes-status" class="text-xs text-slate-400">Saved manually or by 30-minute auto-save</span>
             </div>
             <textarea
                 id="monthly-notes"
@@ -1017,6 +1027,7 @@ class RotaMatrixManager {
             members: [],
             shifts: {},
             notes: {},
+            teamLog: {},
             currentDate: new Date(new Date().getFullYear(), new Date().getMonth(), 1),
             searchQuery: '',
             isAdmin: false,
@@ -1044,6 +1055,9 @@ class RotaMatrixManager {
         ];
 
         // Customisable options, stored alongside rota data in Supabase.
+        this.autoSaveEnabled = true;
+        this.lastSavedSnapshot = null;
+        this.saveInProgress = null;
         this.shiftSettings = {};
         this.holidayAllowances = {}; // Member ID -> year -> annual allowance (days)
         this.incentiveAllowances = {}; // Member ID -> year -> incentive days awarded
@@ -1085,7 +1099,7 @@ class RotaMatrixManager {
         await this.loadFromSupabase();
         this.populateShiftSelectors();
         this.render();
-        this.setConnectionStatus('connected');
+        setInterval(() => this.autoSaveTick(), 30 * 60 * 1000);
     }
 
     async loadFromSupabase() {
@@ -1097,7 +1111,7 @@ class RotaMatrixManager {
                 .single();
 
             if (error) {
-                if (error.code === 'PGRST116') return;
+                if (error.code === 'PGRST116') { this.lastSavedSnapshot = this.getSaveSnapshot(); return; }
                 throw error;
             }
 
@@ -1108,6 +1122,7 @@ class RotaMatrixManager {
                 }
                 this.state.shifts = saved.shifts || {};
                 this.state.notes = saved.notes || {};
+                this.state.teamLog = saved.teamLog || {};
                 if (Array.isArray(saved.shiftOptions)) {
                     this.shiftOptions = saved.shiftOptions.filter(x => typeof x === 'string' && x.trim() && x !== 'WFH');
                     if (!this.shiftOptions.includes('Sick leave')) this.shiftOptions.push('Sick leave');
@@ -1122,27 +1137,53 @@ class RotaMatrixManager {
                     this.state.adminPin = saved.adminPin;
                 }
             }
+            this.lastSavedSnapshot = this.getSaveSnapshot();
             this.setConnectionStatus('connected');
         } catch (error) {
+            this.lastSavedSnapshot = null;
             console.error('Supabase load error:', error);
             this.setConnectionStatus('error');
             this.showToast('Could not load rota from Supabase.', true);
         }
     }
 
-    async saveToSupabase() {
-        const dataToSave = {
+    getSaveSnapshot() {
+        return JSON.stringify({
             members: this.state.members,
             shifts: this.state.shifts,
             notes: this.state.notes,
+            teamLog: this.state.teamLog,
             shiftOptions: this.shiftOptions,
             shiftSettings: this.shiftSettings,
             holidayAllowances: this.holidayAllowances,
             incentiveAllowances: this.incentiveAllowances,
             employeePinHashes: this.employeePinHashes,
             adminPin: this.state.adminPin
-        };
+        });
+    }
 
+    toggleAutoSave() {
+        this.autoSaveEnabled = !this.autoSaveEnabled;
+        document.getElementById("auto-save-button").textContent = `Auto-save: ${this.autoSaveEnabled ? "ON" : "OFF"}`;
+        document.getElementById("auto-save-button").setAttribute("aria-pressed", String(this.autoSaveEnabled));
+    }
+
+    async autoSaveTick() {
+        if (!this.autoSaveEnabled || !this.state.isAdmin || this.lastSavedSnapshot === null || this.saveInProgress || this.getSaveSnapshot() === this.lastSavedSnapshot) return;
+        if (await this.saveToSupabase()) this.showToast("Changes auto-saved to Supabase.");
+    }
+
+    async saveToSupabase() {
+        if (this.saveInProgress) await this.saveInProgress;
+        if (this.saveInProgress) return this.saveToSupabase();
+        const snapshot = this.getSaveSnapshot();
+        const dataToSave = JSON.parse(snapshot);
+        const task = this.writeSaveSnapshot(dataToSave, snapshot);
+        this.saveInProgress = task;
+        try { return await task; } finally { if (this.saveInProgress === task) this.saveInProgress = null; }
+    }
+
+    async writeSaveSnapshot(dataToSave, snapshot) {
         try {
             const { error } = await supabaseClient
                 .from('rota_data')
@@ -1153,6 +1194,7 @@ class RotaMatrixManager {
                 }, { onConflict: 'id' });
 
             if (error) throw error;
+            this.lastSavedSnapshot = snapshot;
             this.setConnectionStatus('connected');
             return true;
         } catch (error) {
@@ -2105,6 +2147,67 @@ class RotaMatrixManager {
         }
     }
 
+    renderTeamLog() {
+        const section = document.getElementById('team-log-section');
+        const body = document.getElementById('team-log-body');
+        body.replaceChildren();
+        section.classList.toggle('hidden', !this.state.isAdmin);
+        if (!this.state.isAdmin) return;
+        const month = this.getMonthKey();
+        const log = this.state.teamLog[month] || {};
+        const categories = ['Overtime', 'Sick', 'Late', 'Other'];
+        this.state.members.forEach(member => {
+            const entries = log[member.id] || [];
+            const rows = [...entries, { category: '', notes: '' }];
+            const tr = document.createElement('tr');
+            tr.className = 'border-t border-slate-200';
+            const nameCell = document.createElement('td');
+            nameCell.className = 'p-3 align-top font-semibold';
+            nameCell.textContent = member.name;
+            tr.appendChild(nameCell);
+            const contentCell = document.createElement('td');
+            contentCell.colSpan = 3;
+            contentCell.className = 'p-3 align-top';
+            tr.appendChild(contentCell);
+            rows.forEach((entry, index) => {
+                const existing = index < entries.length;
+                const entryRow = document.createElement('div');
+                entryRow.className = 'grid grid-cols-[30%_minmax(0,1fr)_110px] gap-3 items-start' + (index ? ' mt-2' : '');
+                const cells = [nameCell, ...Array.from({length: 3}, () => { const div = document.createElement('div'); div.className = 'min-w-0'; entryRow.appendChild(div); return div; })];
+                const select = document.createElement('select');
+                select.className = 'border rounded-lg p-2 w-full';
+                ['', ...categories].forEach(value => { const option = new Option(value || 'Select category', value); select.add(option); });
+                select.value = entry.category;
+                const notes = document.createElement('textarea');
+                notes.className = 'border rounded-lg p-2 w-full'; notes.rows = 2;
+                notes.placeholder = 'Add details...'; notes.value = entry.notes;
+                notes.disabled = !select.value;
+                cells[1].appendChild(select); cells[2].appendChild(notes);
+                const persist = () => {
+                    if (!this.state.isAdmin || this.getMonthKey() !== month || !existing) return;
+                    if (select.value) entry.category = select.value;
+                    entry.notes = notes.value;
+                };
+                select.options[0].disabled = existing;
+                select.onchange = () => { notes.disabled = !select.value; persist(); };
+                notes.oninput = persist;
+                const btn = document.createElement('button');
+                btn.type = 'button'; btn.textContent = existing ? 'Delete' : 'Add entry';
+                btn.className = existing ? 'text-red-600 font-semibold' : 'bg-slate-800 text-white rounded-lg px-3 py-2';
+                btn.onclick = () => {
+                    if (!this.state.isAdmin || this.getMonthKey() !== month) return;
+                    if (existing) { if (!confirm('Delete this log entry?')) return; entries.splice(index, 1); }
+                    else { if (!select.value) { this.showToast('Select a category first.', true); return; } entries.push({category: select.value, notes: notes.value}); }
+                    (this.state.teamLog[month] ||= {})[member.id] = entries;
+                    this.renderTeamLog();
+                    this.showToast('Team log updated. Click Save at the top to save.');
+                };
+                cells[3].appendChild(btn); contentCell.appendChild(entryRow);
+            });
+            body.appendChild(tr);
+        });
+    }
+
     renderAdminState() {
         const button = document.getElementById('admin-mode-button');
         const status = document.getElementById('admin-status');
@@ -2113,6 +2216,8 @@ class RotaMatrixManager {
         const manageHolidays = document.getElementById('manage-holidays-button');
         const weekendCoverage = document.getElementById('weekend-coverage-section');
         const monthlyNotesSection = document.getElementById('monthly-notes-section');
+        this.renderTeamLog();
+        document.getElementById("auto-save-button").classList.toggle("hidden", !this.state.isAdmin);
 
         if (this.state.isAdmin) {
             weekendCoverage.classList.remove('hidden');

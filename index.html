@@ -1056,6 +1056,15 @@
             <div><button onclick="app.reviewRequests()" class="text-blue-700 px-3">Refresh</button>
             <button onclick="if(!app.deciding){app.reviewToken=null;app.closeModal('request-modal')}" class="px-3 py-2 rounded-lg bg-slate-100">Close</button></div>
         </div>
+        <div class="flex flex-wrap items-end gap-3 px-5 py-3 bg-slate-50 border-b text-sm">
+            <label class="flex-1 font-semibold">Year received
+                <select id="received-year" disabled onchange="app.filterRequests()" class="block mt-1 w-full rounded-lg border border-slate-300 bg-white p-2 font-normal"></select>
+            </label>
+            <label class="flex-1 font-semibold">Month received
+                <select id="received-month" disabled onchange="app.filterRequests()" class="block mt-1 w-full rounded-lg border border-slate-300 bg-white p-2 font-normal"></select>
+            </label>
+            <button type="button" id="export-requests" disabled onclick="app.exportRequests()" class="rounded-lg bg-emerald-700 px-4 py-2 font-semibold text-white hover:bg-emerald-800 disabled:opacity-50"><i class="fa-solid fa-download mr-1"></i> Export CSV</button>
+        </div>
         <div class="overflow-y-auto p-5"><p class="text-xs text-slate-600">Requests are saved before emails are sent. Check your inbox separately for the receipt.</p>
         <div id="request-list" aria-live="polite"></div></div>
     </div>
@@ -2417,11 +2426,77 @@ class RotaMatrixManager {
         }
     }
 
+    prepareRequestFilters(rows, reset) {
+        const year=document.getElementById('received-year');
+        const month=document.getElementById('received-month');
+        const previous=reset?'':year.value;
+        const uk=new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/London',year:'numeric',month:'2-digit',day:'2-digit'});
+        this.reviewRows=rows.map(q=>({...q,receivedMonth:uk.format(new Date(q.submitted)).slice(0,7)}));
+        const years=[...new Set(this.reviewRows.map(q=>q.receivedMonth.slice(0,4)))].sort().reverse();
+        year.replaceChildren(new Option('All years',''),...years.map(y=>new Option(y,y)));
+        if(years.includes(previous)) year.value=previous;
+        if(!month.options.length) {
+            month.add(new Option('All months',''));
+            for(let i=0;i<12;i++) month.add(new Option(new Date(2020,i,1).toLocaleString('en-GB',{month:'long'}),String(i+1).padStart(2,'0')));
+        }
+        if(reset) month.value='';
+        year.disabled=month.disabled=false;
+        this.filterRequests();
+    }
+
+    filterRequests() {
+        if(!this.state.isAdmin||!this.reviewRows) return;
+        const year=document.getElementById('received-year').value;
+        const month=document.getElementById('received-month').value;
+        const rows=this.reviewRows.filter(q=>(!year||q.receivedMonth.slice(0,4)===year)&&(!month||q.receivedMonth.slice(5)===month));
+        this.filteredRequests=rows;
+        const pending=rows.filter(q=>q.status==='Pending').length;
+        document.getElementById('pending-count').textContent=rows.length+' of '+this.reviewRows.length+' shown · '+pending+' pending';
+        document.getElementById('export-requests').disabled=!rows.length;
+        const box=document.getElementById('request-list');
+        if(rows.length) this.showHistory(rows,true);
+        else box.textContent='No requests received in this period.';
+        box.parentElement.scrollTop=0;
+    }
+
+    exportRequests() {
+        if(!this.state.isAdmin||!this.reviewToken||!this.filteredRequests?.length||this.deciding) return;
+        const ukTime=new Intl.DateTimeFormat('en-GB',{timeZone:'Europe/London',dateStyle:'short',timeStyle:'medium',hourCycle:'h23'});
+        const stamp=value=>value?ukTime.format(new Date(value)).replace(',',''):'';
+        const day=value=>value.split('-').reverse().join('/');
+        const rows=[['Reference','Request from','Request received date (UK)','Accepted date (UK)','Status','Leave type','Leave start','Leave end','Reason','Rejection reason','Don’t work dates']];
+        for(const q of this.filteredRequests) {
+            const type=q.weekend_days?.length===q.days.length?'Don’t work':q.leave_type==='Incentive day'?'Incentive days':'Workday holiday';
+            rows.push([q.ref,q.employee_name,stamp(q.submitted),q.status==='Approved'?stamp(q.decided):'',q.status,type,
+                day(q.first_day),day(q.last_day),q.request_reason||'',q.reason||'',this.weekendSummary(q)]);
+        }
+        const quote=value=>{
+            const text=String(value);
+            const safe=/^\s*[=+@-]|^[\t\r\n]/.test(text)?"'"+text:text;
+            return '"'+safe.replaceAll('"','""')+'"';
+        };
+        const content=rows.map(row=>row.map(quote).join(',')).join('\r\n');
+        const url=URL.createObjectURL(new Blob(['\uFEFF',content],{type:'text/csv;charset=utf-8'}));
+        const link=document.createElement('a');
+        link.href=url;
+        const year=document.getElementById('received-year').value||'all-years';
+        const month=document.getElementById('received-month').value||'all-months';
+        link.download='Holiday-requests-'+year+'-'+month+'.csv';
+        document.body.append(link);
+        link.click();
+        link.remove();
+        setTimeout(()=>URL.revokeObjectURL(url),1000);
+    }
+
     async reviewRequests() {
         if(!this.state.isAdmin||!this.secureRota||this.deciding) return;
         if(this.saveInProgress||this.getSaveSnapshot()!==this.lastSavedSnapshot)
             return this.showToast('Save your current rota edits before reviewing requests.',true);
+        const resetFilters=!this.reviewToken;
         const token=this.reviewToken={};
+        this.reviewRows=this.filteredRequests=null;
+        document.getElementById('pending-count').textContent='';
+        for(const id of ['received-year','received-month','export-requests']) document.getElementById(id).disabled=true;
         const box=document.getElementById('request-list');
         this.openModal('request-modal');
         box.textContent='Checking the latest rota…';
@@ -2439,9 +2514,7 @@ class RotaMatrixManager {
             const index=list.requests.findIndex(q=>q.ref===ref);
             if(index>0) list.requests.unshift(...list.requests.splice(index,1));
             if(index>=0) history.replaceState(null,'',location.pathname+location.search);
-            const n=list.requests.filter(q=>q.status==='Pending').length;
-            document.getElementById('pending-count').textContent=n+' pending';
-            this.showHistory(list.requests,true);
+            this.prepareRequestFilters(list.requests,resetFilters||index>=0);
         } catch(e) { if(token===this.reviewToken) box.textContent=e.message; }
     }
 
@@ -2591,6 +2664,7 @@ class RotaMatrixManager {
             if(this.secureRota){
                 this.state.adminPin='';
                 this.reviewToken=null;
+                this.reviewRows=this.filteredRequests=null;
                 document.getElementById('request-list').replaceChildren();
                 this.closeModal('request-modal');
                 this.state.teamLog={}; this.state.notes={}; this.holidayAllowances={};this.incentiveAllowances={};this.employeePinHashes={};

@@ -1017,16 +1017,29 @@
                     </select>
                 </label>
                 <p class="text-slate-600">Only scheduled working days count. After saving, choose your work account and click Send in Outlook. Your manager must still approve the request.</p>
-                <div class="grid grid-cols-2 gap-2">
-                    <label>First day<input required type="date" name="start" class="w-full border p-2 rounded-lg"></label>
-                    <label>Last day<input required type="date" name="end" class="w-full border p-2 rounded-lg"></label>
-                </div>
+                <section class="rounded-xl border border-slate-200 p-3" aria-label="Choose leave dates">
+                    <input type="hidden" name="start"><input type="hidden" name="end">
+                    <div class="flex items-center justify-between">
+                        <button type="button" id="leave-prev" aria-label="Previous month" onclick="app.changeLeaveMonth(-1)" class="px-3 py-1 text-xl text-blue-800 disabled:opacity-25">‹</button>
+                        <strong id="leave-month" aria-live="polite"></strong>
+                        <button type="button" aria-label="Next month" onclick="app.changeLeaveMonth(1)" class="px-3 py-1 text-xl text-blue-800">›</button>
+                    </div>
+                    <div class="grid grid-cols-7 text-center text-xs text-slate-500 my-1" aria-hidden="true"><span>Mo</span><span>Tu</span><span>We</span><span>Th</span><span>Fr</span><span>Sa</span><span>Su</span></div>
+                    <div id="leave-days" class="grid grid-cols-7 gap-y-1"></div>
+                    <div class="flex items-center justify-between gap-2 mt-2">
+                        <span id="leave-selection" aria-live="polite" class="text-sm font-medium text-blue-900"></span>
+                        <button type="button" class="text-blue-700 underline" onclick="app.pickLeaveDay('')">Clear</button>
+                    </div>
+                    <p class="text-xs text-slate-500 mt-1">Select the same date twice for one day.</p>
+                </section>
+                <div id="leave-weekends"></div>
+                <p id="leave-total" class="text-sm font-semibold text-slate-700" aria-live="polite"></p>
                 <label class="block">Reason <span class="text-slate-500">(optional)</span>
                     <textarea name="request_reason" maxlength="250" rows="2" placeholder="e.g. Family holiday" class="mt-1 block w-full rounded-lg border border-slate-300 p-2"></textarea>
                     <span class="text-xs text-slate-500">Shared with your manager in the app and email. Avoid sensitive details. Up to 250 characters.</span>
                 </label>
                 <label class="block">Confirm your PIN<input required name="pin" type="password" autocomplete="off" inputmode="numeric" pattern="[0-9]{4,12}" maxlength="12" class="w-full border p-2 rounded-lg"></label>
-                <button class="bg-blue-700 text-white rounded-lg py-2 px-4 disabled:opacity-50">Save request &amp; open email</button>
+                <button type="submit" class="bg-blue-700 text-white rounded-lg py-2 px-4 disabled:opacity-50">Save request &amp; open email</button>
                 <p role="status" class="font-semibold"></p>
             </form>
             <div id="request-history"></div>
@@ -2149,10 +2162,13 @@ class RotaMatrixManager {
 
     resetLeaveRequest() {
         this.loginToken=null;
+        document.getElementById('leave-weekends').replaceChildren();
+        this.weekendDays=[];
         const form=document.getElementById('leave-request');
         form.hidden=true;
+        form.inert=false;
         form.reset();
-        form.querySelector('button').disabled=false;
+        form.querySelector('[type=submit]').disabled=false;
         form.querySelector('[role=status]').textContent='';
         document.getElementById('request-history').replaceChildren();
         document.getElementById('employee-holiday-result-table').replaceChildren();
@@ -2164,14 +2180,128 @@ class RotaMatrixManager {
         if(!this.secureRota) return;
         this.leaveSession={};
         const form=document.getElementById('leave-request');
-        const {start,end}=form.elements;
-        start.min=end.min=new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/London'}).format(new Date());
-        start.onchange=()=>{
-            end.min=start.value||start.min;
-            if(end.value<start.value) end.value=start.value;
-        };
+        this.leaveToday=new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/London'}).format(new Date());
+        this.leaveMonth=new Date(this.leaveToday.slice(0,7)+'-01T00:00:00Z');
+        this.pickLeaveDay('');
         form.hidden=false;
         this.showHistory(this.personal.requests,false);
+    }
+
+    changeLeaveMonth(step) {
+        this.leaveMonth.setUTCMonth(this.leaveMonth.getUTCMonth()+step);
+        this.renderLeaveCalendar();
+    }
+
+    pickLeaveDay(day) {
+        const form=document.getElementById('leave-request');
+        const {start,end}=form.elements;
+        if(!day||!start.value||end.value||day<start.value) {
+            start.value=day;
+            end.value='';
+        } else end.value=day;
+        form.querySelector('[role=status]').textContent='';
+        this.renderLeaveCalendar();
+        this.leaveOptions();
+    }
+
+    renderLeaveCalendar() {
+        const {start,end}=document.getElementById('leave-request').elements;
+        const first=this.leaveMonth,grid=document.getElementById('leave-days');
+        document.getElementById('leave-month').textContent=first.toLocaleDateString('en-GB',{month:'long',year:'numeric',timeZone:'UTC'});
+        document.getElementById('leave-prev').disabled=first.toISOString().slice(0,7)<=this.leaveToday.slice(0,7);
+        grid.replaceChildren();
+        for(let day=new Date(first);day.getUTCMonth()===first.getUTCMonth();day.setUTCDate(day.getUTCDate()+1)) {
+            const iso=day.toISOString().slice(0,10),b=document.createElement('button');
+            b.type='button';
+            b.dataset.date=iso;
+            b.textContent=day.getUTCDate();
+            if(day.getUTCDate()===1) b.style.gridColumnStart=(day.getUTCDay()+6)%7+1;
+            b.disabled=iso<this.leaveToday;
+            const edge=iso===start.value||iso===end.value,inside=iso>start.value&&iso<end.value;
+            b.className='py-2 text-sm '+(edge?'rounded-lg bg-blue-700 text-white font-semibold':inside?'bg-blue-100 text-blue-900':b.disabled?'text-slate-300':'rounded-lg hover:bg-blue-50 text-slate-800');
+            b.setAttribute('aria-label',day.toLocaleDateString('en-GB',{dateStyle:'full',timeZone:'UTC'}));
+            b.setAttribute('aria-pressed',String(edge||inside));
+            b.onclick=()=>this.pickLeaveDay(iso);
+            grid.append(b);
+        }
+        document.getElementById('leave-selection').textContent=!start.value?'Choose the first day':
+            this.leaveDates({first_day:start.value,last_day:end.value||start.value})+(end.value?'':' · Choose the last day');
+    }
+
+    weekendKey(iso) {
+        const date=new Date(iso+'T00:00:00Z');
+        if(date.getUTCDay()===0) date.setUTCDate(date.getUTCDate()-1);
+        return date.toISOString().slice(0,10);
+    }
+
+    leaveOptions() {
+        const form=document.getElementById('leave-request');
+        const {start,end,leave_type}=form.elements;
+        const box=document.getElementById('leave-weekends'),total=document.getElementById('leave-total');
+        const submit=form.querySelector('[type=submit]');
+        box.replaceChildren();
+        total.textContent='';
+        this.weekendDays=[];
+        leave_type.disabled=false;
+        submit.disabled=true;
+        if(!end.value) return;
+        if(Date.parse(end.value)-Date.parse(start.value)>365*86400000) {
+            total.textContent='Select a range of up to 366 days.';return;
+        }
+        const groups=new Map(),used=new Set();
+        for(const q of this.personal.requests) if(q.status!=='Rejected')
+            for(const iso of q.weekend_days||[]) used.add(this.weekendKey(iso));
+        const quarter=s=>s.slice(0,4)+' Q'+Math.ceil(Number(s.slice(5,7))/3);
+        let count=0;
+        for(let d=new Date(start.value);d.toISOString().slice(0,10)<=end.value;d.setUTCDate(d.getUTCDate()+1)){
+            const iso=d.toISOString().slice(0,10),shift=this.personal.shifts[this.verifiedBalanceMemberId+'_'+iso];
+            if(!this.isWorkingShift(shift)||this.defaultOffShifts.includes(shift)) continue;
+            count++;
+            if(d.getUTCDay()===6||d.getUTCDay()===0){
+                const sat=this.weekendKey(iso);
+                if(!groups.has(sat)) groups.set(sat,[]);
+                groups.get(sat).push(iso);
+            }
+        }
+        if(!count){total.textContent='No scheduled working days in this range.';return;}
+        const choices=[];
+        const update=()=>{
+            const selected=new Set(used);
+            this.weekendDays=[];
+            for(const {input,sat,dates} of choices) if(input.checked) {
+                selected.add(sat);this.weekendDays.push(...dates);
+            }
+            for(const {input,sat,info} of choices){
+                const taken=[...selected].filter(k=>quarter(k)===quarter(sat)).length;
+                input.disabled=!selected.has(sat)&&taken>=2;
+                info.textContent=quarter(sat)+' · '+taken+' of 2 weekends used'+(input.disabled?' · Limit reached':'');
+            }
+            const charged=count-this.weekendDays.length;
+            leave_type.disabled=!charged;
+            total.textContent='Days deducted on approval: '+charged+' · Don’t work: '+this.weekendDays.length;
+            submit.disabled=false;
+        };
+        if(groups.size) {
+            box.className='space-y-2 rounded-xl bg-slate-50 p-3';
+            const help=document.createElement('p');
+            help.className='text-xs text-slate-600';
+            help.textContent='Tick a weekend to use Don’t work instead of leave. Two weekends per calendar quarter, including pending requests. Saturday determines the quarter.';
+            box.append(help);
+        } else box.className='';
+        for(const [sat,dates] of groups){
+            const label=document.createElement('label'),input=document.createElement('input'),info=document.createElement('span');
+            label.className='block font-medium';
+            input.type='checkbox';input.className='mr-2';input.onchange=update;
+            info.className='block ml-5 text-xs text-slate-600 font-normal';
+            label.append(input,'Don’t work · '+this.leaveDates({first_day:dates[0],last_day:dates.at(-1)}),info);
+            box.append(label);
+            choices.push({input,sat,dates,info});
+        }
+        update();
+    }
+
+    weekendSummary(q) {
+        return (q.weekend_days||[]).map(day=>day.split('-').reverse().join('/')).join(', ');
     }
 
     leaveDates(q) {
@@ -2180,7 +2310,9 @@ class RotaMatrixManager {
     }
 
     leaveLabel(q) {
-        return q.leave_type==='Incentive day'?'Incentive days':'Workday holiday';
+        const days=q.days.length-(q.weekend_days||[]).length;
+        if(!days) return 'Don’t work only · 0 days deducted';
+        return (q.leave_type==='Incentive day'?'Incentive days':'Workday holiday')+' · '+days+' day(s) '+(q.status==='Approved'?'deducted':q.status==='Rejected'?'requested':'deducted if approved');
     }
 
     draft(q) {
@@ -2188,7 +2320,8 @@ class RotaMatrixManager {
         const body=['Hi Gavi,','','Please review my leave request.',
             'Employee: '+q.employee_name,'Reference: '+q.ref,'Dates: '+this.leaveDates(q),
             'Leave type: '+this.leaveLabel(q),
-            ...(q.request_reason?['Reason: '+q.request_reason]:[]),
+            'Reason: '+(q.request_reason||'Not provided'),
+            ...(q.weekend_days?.length?['Don’t work: '+this.weekendSummary(q)]:[]),
             'Scheduled working days: '+q.days.length,'Submitted: '+this.leaveTime(q.submitted),
             '','Review in Master Rota: https://master-rota-nine.vercel.app/#'+q.ref,
             '','Thanks,',q.employee_name].join('\r\n');
@@ -2198,11 +2331,12 @@ class RotaMatrixManager {
     async sendLeaveRequest(event) {
         event.preventDefault();
         const form=event.currentTarget, session=this.leaveSession;
-        const button=form.querySelector('button'),status=form.querySelector('[role=status]');
+        const button=form.querySelector('[type=submit]'),status=form.querySelector('[role=status]');
         if(!session||button.disabled) return;
-        const args={...Object.fromEntries(new FormData(form)),id:this.verifiedBalanceMemberId};
+        const args={...Object.fromEntries(new FormData(form)),weekend_days:this.weekendDays,id:this.verifiedBalanceMemberId};
         form.elements.pin.value='';
         button.disabled=true;
+        form.inert=true;
         status.textContent='Saving…';
         try {
             const request=await this.rotaRPC('submit',args);
@@ -2210,12 +2344,12 @@ class RotaMatrixManager {
             this.personal.requests.unshift(request);
             this.showHistory(this.personal.requests,false);
             form.reset();
-            form.elements.end.min=form.elements.start.min;
+            this.pickLeaveDay('');
             status.textContent=request.ref+' saved as pending. Click Send in your work email. If no draft opens, use the link below.';
             window.location.href=this.draft(request);
         } catch(e) {
             if(this.leaveSession===session) status.textContent=e.message+' Check your history before retrying.';
-        } finally { if(this.leaveSession===session) button.disabled=false; }
+        } finally { if(this.leaveSession===session) {form.inert=false; button.disabled=!form.elements.end.value;} }
     }
 
     leaveTime(value) {
@@ -2240,6 +2374,7 @@ class RotaMatrixManager {
             add(card,'p',(admin?q.ref+' · ':'')+'Requested '+this.leaveTime(q.submitted),'text-xs text-slate-500');
             if(q.decided) add(card,'p',q.status+' '+this.leaveTime(q.decided),'text-xs text-slate-600');
             add(card,'p',this.leaveLabel(q),q.leave_type==='Incentive day'?'font-semibold text-teal-700':'font-semibold text-blue-800');
+            if(q.weekend_days?.length) add(card,'p','Don’t work: '+this.weekendSummary(q),'font-medium text-indigo-800');
             if(q.request_reason) add(card,'p','Request reason: '+q.request_reason,'break-words');
             if(q.reason) add(card,'p','Rejection reason: '+q.reason,'break-words text-red-800');
             if(!admin&&pending) add(card,'a','Open email draft','inline-block text-blue-700 underline').href=this.draft(q);
@@ -2309,9 +2444,9 @@ class RotaMatrixManager {
             q.employee_name+' · '+this.leaveLabel(q)+' · '+this.leaveDates(q)+' · '+q.days.length+' working day(s)')) return;
         this.deciding=true;
         try {
-            const result=await this.rotaRPC(op,{ref:q.ref,leave_type:q.leave_type,version:this.reviewVersion,pin:this.state.adminPin,reason});
+            const result=await this.rotaRPC(op,{ref:q.ref,leave_type:q.leave_type,weekend_days:q.weekend_days||[],version:this.reviewVersion,pin:this.state.adminPin,reason});
             if(result.status==='Approved') {
-                q.days.forEach(date=>this.state.shifts[q.employee+'_'+date]=result.leave_type||'Holiday');
+                q.days.forEach(date=>this.state.shifts[q.employee+'_'+date]=result.weekend_days?.includes(date)?'Dont work':result.leave_type||'Holiday');
                 this.rotaVersion=result.version;
                 this.lastSavedSnapshot=this.getSaveSnapshot();
                 this.render();

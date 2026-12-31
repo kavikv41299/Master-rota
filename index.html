@@ -956,6 +956,11 @@
             <button type="button" onclick="app.closeModal('holiday-manager-modal')" class="text-slate-500 px-3 py-2">Close</button>
         </div>
         <div class="p-5">
+            <fieldset class="mb-5 rounded-xl border border-slate-200 p-4">
+                <legend class="px-1 font-bold text-sm">Minimum staffing · all years</legend>
+                <p class="text-xs text-slate-600">Uses TOTAL IN, excluding seniors and managers. Set 0 to turn off a day. Red totals show shortfalls. You can still confirm leave.</p>
+                <div id="staffing-settings" class="grid grid-cols-3 md:grid-cols-7 gap-3 mt-3"></div>
+            </fieldset>
             <label class="block text-sm font-semibold text-slate-700 mb-2" for="holiday-year">Holiday year</label>
             <select id="holiday-year" onchange="app.renderHolidayManager()" class="border border-slate-300 rounded-lg px-3 py-2 mb-4"></select>
             <p class="text-xs text-slate-500 mb-3">Used days are counted from “Holiday” and “Incentive day” entries throughout the selected year. Incentive days are separate from annual holidays.</p>
@@ -972,7 +977,7 @@
             </div>
             <div class="flex justify-end gap-2 mt-5">
                 <button type="button" onclick="app.closeModal('holiday-manager-modal')" class="px-4 py-2 rounded-lg bg-slate-100 text-sm font-semibold">Close</button>
-                <button type="button" onclick="app.saveHolidayAllowances()" class="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold">Save Allowances &amp; Incentives</button>
+                <button type="button" onclick="app.saveHolidayAllowances()" class="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold">Save allowances &amp; staffing</button>
             </div>
         </div>
     </div>
@@ -1059,6 +1064,7 @@ class RotaMatrixManager {
         this.lastSavedSnapshot = null;
         this.saveInProgress = null;
         this.shiftSettings = {};
+        this.minimumStaff = [3, 0, 0, 0, 0, 0, 5]; // Sunday first
         this.holidayAllowances = {}; // Member ID -> year -> annual allowance (days)
         this.incentiveAllowances = {}; // Member ID -> year -> incentive days awarded
         this.employeePinHashes = {}; // Member ID -> salted SHA-256 PIN verifier
@@ -1129,6 +1135,10 @@ class RotaMatrixManager {
                     if (!this.shiftOptions.includes('Incentive day')) this.shiftOptions.push('Incentive day');
                 }
                 this.shiftSettings = saved.shiftSettings && typeof saved.shiftSettings === 'object' ? saved.shiftSettings : {};
+                if (Array.isArray(saved.minimumStaff) && saved.minimumStaff.length === 7 &&
+                    saved.minimumStaff.every(n => Number.isSafeInteger(n) && n >= 0)) {
+                    this.minimumStaff = saved.minimumStaff;
+                }
                 this.holidayAllowances = saved.holidayAllowances && typeof saved.holidayAllowances === 'object' ? saved.holidayAllowances : {};
                 this.incentiveAllowances = saved.incentiveAllowances && typeof saved.incentiveAllowances === 'object' ? saved.incentiveAllowances : {};
                 this.employeePinHashes = saved.employeePinHashes && typeof saved.employeePinHashes === 'object' ? saved.employeePinHashes : {};
@@ -1155,6 +1165,7 @@ class RotaMatrixManager {
             teamLog: this.state.teamLog,
             shiftOptions: this.shiftOptions,
             shiftSettings: this.shiftSettings,
+            minimumStaff: this.minimumStaff,
             holidayAllowances: this.holidayAllowances,
             incentiveAllowances: this.incentiveAllowances,
             employeePinHashes: this.employeePinHashes,
@@ -1497,10 +1508,7 @@ class RotaMatrixManager {
         tfoot.innerHTML = '';
         const days = this.getDaysInMonth();
 
-        const staffMembers = this.state.members.filter(m => {
-            const r = m.role || 'Staff';
-            return r !== 'Senior Manager' && r !== 'Manager' && r !== 'Senior';
-        });
+        const staffMembers = this.coverageStaff();
 
         // Calculate counts per day matching image layout order: FW, H, TOTAL OFF, L, M, E, TOTAL IN
         const summaryRowsConfig = [
@@ -1539,6 +1547,13 @@ class RotaMatrixManager {
                 td.className = 'summary-cell';
                 td.style.background = conf.label.includes('TOTAL') ? '#f1f5f9' : '#ffffff';
                 td.textContent = count > 0 ? count : '';
+                if (this.state.isAdmin && conf.label === 'TOTAL IN' && count < this.minimumFor(dateString)) {
+                    td.style.background = '#fee2e2';
+                    td.style.color = '#991b1b';
+                    td.textContent = '!' + count;
+                    td.title = dateString + ' · ' + count + ' working, minimum ' + this.minimumFor(dateString);
+                    td.setAttribute('aria-label', td.title);
+                }
                 tr.appendChild(td);
             }
 
@@ -1800,6 +1815,41 @@ class RotaMatrixManager {
     }
 
     // Check an entire proposed batch before changing any rota cells.
+    coverageStaff() {
+        return this.state.members.filter(m => !['Senior Manager', 'Manager', 'Senior'].includes(m.role));
+    }
+
+    minimumFor(dateString) {
+        return this.minimumStaff[new Date(dateString + 'T12:00:00').getDay()];
+    }
+
+    confirmLeaveCoverage(changes, proposed) {
+        const dates = new Set();
+        const staff = this.coverageStaff();
+        for (const {memberId, dateString} of changes) {
+            const key = memberId + '_' + dateString;
+            if (['Holiday', 'Incentive day'].includes(proposed[key]) &&
+                proposed[key] !== this.state.shifts[key] && staff.some(m => m.id === memberId)) {
+                dates.add(dateString);
+            }
+        }
+        const warnings = [];
+        for (const date of [...dates].sort()) {
+            const minimum = this.minimumFor(date);
+            if (!minimum) continue;
+            const count = shifts => staff.filter(m => this.isWorkingShift(shifts[m.id + '_' + date])).length;
+            const after = count(proposed);
+            if (after >= minimum) continue;
+            const label = new Date(date + 'T12:00:00').toLocaleDateString('en-GB',
+                {weekday:'short', day:'numeric', month:'short', year:'numeric'});
+            warnings.push(label + ': ' + count(this.state.shifts) + ' → ' + after +
+                ' working (minimum ' + minimum + ', short by ' + (minimum - after) + ')');
+        }
+        if (!warnings.length) return true;
+        return window.confirm('Below minimum staffing on ' + warnings.length + ' date(s)\n\n' +
+            warnings.join('\n') + '\n\nApply these changes anyway?');
+    }
+
     validateHolidayChanges(changes) {
         const proposed = { ...this.state.shifts };
         changes.forEach(({ memberId, dateString, shift }) => {
@@ -1828,7 +1878,7 @@ class RotaMatrixManager {
                 return false;
             }
         }
-        return true;
+        return this.confirmLeaveCoverage(changes, proposed);
     }
 
     handleCellChange(memberId, dateString, value, select = null) {
@@ -1863,6 +1913,23 @@ class RotaMatrixManager {
         }
         selector.value = String(selectedYear);
         this.renderHolidayManager();
+        const settings = document.getElementById('staffing-settings');
+        settings.replaceChildren();
+        ['Mon','Tue','Wed','Thu','Fri','Sat','Sun'].forEach((day, i) => {
+            const label = document.createElement('label');
+            label.className = 'text-xs font-semibold';
+            label.textContent = day;
+            const input = document.createElement('input');
+            const index = (i + 1) % 7;
+            input.dataset.day = index;
+            input.type = 'number';
+            input.required = true;
+            input.min = '0';
+            input.value = this.minimumStaff[index];
+            input.className = 'block mt-1 w-full border rounded-lg p-2';
+            label.append(input);
+            settings.append(label);
+        });
         this.openModal('holiday-manager-modal');
     }
 
@@ -1955,6 +2022,11 @@ class RotaMatrixManager {
     async saveHolidayAllowances() {
         if (!this.state.isAdmin) return;
         const year = document.getElementById('holiday-year').value;
+        const minimums = [...this.minimumStaff];
+        for (const input of document.querySelectorAll('#staffing-settings input')) {
+            if (!input.reportValidity() || !Number.isSafeInteger(input.valueAsNumber)) return;
+            minimums[input.dataset.day] = input.valueAsNumber;
+        }
         const updates = [...document.querySelectorAll('.holiday-allowance-input')];
         for (const input of updates) {
             const value = Number(input.value);
@@ -1994,9 +2066,11 @@ class RotaMatrixManager {
             this.incentiveAllowances[id][year] = Number(input.value);
         });
         Object.assign(this.employeePinHashes, pendingPinHashes);
+        this.minimumStaff = minimums;
+        this.renderTableFoot();
         if (await this.saveToSupabase()) {
             this.renderHolidayManager();
-                this.showToast('Holiday and incentive allowances saved to Supabase.');
+            this.showToast('Allowances and staffing minimums saved.');
         }
     }
 
@@ -2091,10 +2165,7 @@ class RotaMatrixManager {
         tbody.innerHTML = '';
         label.textContent = `${this.getMonthName()} ${this.state.currentDate.getFullYear()}`;
 
-        const staffMembers = this.state.members.filter(m => {
-            const r = m.role || 'Staff';
-            return r !== 'Senior Manager' && r !== 'Manager' && r !== 'Senior';
-        });
+        const staffMembers = this.coverageStaff();
 
         staffMembers.forEach(member => {
             let saturdayCount = 0;

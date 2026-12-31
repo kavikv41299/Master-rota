@@ -1064,7 +1064,7 @@ class RotaMatrixManager {
         this.lastSavedSnapshot = null;
         this.saveInProgress = null;
         this.shiftSettings = {};
-        this.minimumStaff = [3, 0, 0, 0, 0, 0, 5]; // Sunday first
+        this.minimumStaff = [3, 8, 8, 8, 8, 8, 4]; // Sunday first
         this.holidayAllowances = {}; // Member ID -> year -> annual allowance (days)
         this.incentiveAllowances = {}; // Member ID -> year -> incentive days awarded
         this.employeePinHashes = {}; // Member ID -> salted SHA-256 PIN verifier
@@ -1135,7 +1135,7 @@ class RotaMatrixManager {
                     if (!this.shiftOptions.includes('Incentive day')) this.shiftOptions.push('Incentive day');
                 }
                 this.shiftSettings = saved.shiftSettings && typeof saved.shiftSettings === 'object' ? saved.shiftSettings : {};
-                if (Array.isArray(saved.minimumStaff) && saved.minimumStaff.length === 7 &&
+                if (saved.staffingRevision === 2 && Array.isArray(saved.minimumStaff) && saved.minimumStaff.length === 7 &&
                     saved.minimumStaff.every(n => Number.isSafeInteger(n) && n >= 0)) {
                     this.minimumStaff = saved.minimumStaff;
                 }
@@ -1165,6 +1165,7 @@ class RotaMatrixManager {
             teamLog: this.state.teamLog,
             shiftOptions: this.shiftOptions,
             shiftSettings: this.shiftSettings,
+            staffingRevision: 2,
             minimumStaff: this.minimumStaff,
             holidayAllowances: this.holidayAllowances,
             incentiveAllowances: this.incentiveAllowances,

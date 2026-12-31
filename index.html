@@ -1008,12 +1008,23 @@
             </div>
             <div id="employee-holiday-result-table"></div>
             <form id="leave-request" hidden class="mt-4 border-t pt-4 space-y-3 text-sm" onsubmit="app.sendLeaveRequest(event)">
-                <h4 class="font-bold">Request annual leave</h4>
+                <h4 class="font-bold">Request leave</h4>
+                <label class="block font-semibold">Leave type
+                    <select name="leave_type" required class="mt-1 block w-full rounded-lg border border-slate-300 bg-white p-2 font-normal">
+                        <option value="" disabled selected>Choose which balance to use</option>
+                        <option value="Holiday">Workday holiday</option>
+                        <option value="Incentive day">Incentive days</option>
+                    </select>
+                </label>
                 <p class="text-slate-600">Only scheduled working days count. After saving, choose your work account and click Send in Outlook. Your manager must still approve the request.</p>
                 <div class="grid grid-cols-2 gap-2">
                     <label>First day<input required type="date" name="start" class="w-full border p-2 rounded-lg"></label>
                     <label>Last day<input required type="date" name="end" class="w-full border p-2 rounded-lg"></label>
                 </div>
+                <label class="block">Reason <span class="text-slate-500">(optional)</span>
+                    <textarea name="request_reason" maxlength="250" rows="2" placeholder="e.g. Family holiday" class="mt-1 block w-full rounded-lg border border-slate-300 p-2"></textarea>
+                    <span class="text-xs text-slate-500">Shared with your manager in the app and email. Avoid sensitive details. Up to 250 characters.</span>
+                </label>
                 <label class="block">Confirm your PIN<input required name="pin" type="password" autocomplete="off" inputmode="numeric" pattern="[0-9]{4,12}" maxlength="12" class="w-full border p-2 rounded-lg"></label>
                 <button class="bg-blue-700 text-white rounded-lg py-2 px-4 disabled:opacity-50">Save request &amp; open email</button>
                 <p role="status" class="font-semibold"></p>
@@ -2168,10 +2179,16 @@ class RotaMatrixManager {
         return fmt(q.first_day)+(q.first_day===q.last_day?'':' – '+fmt(q.last_day));
     }
 
+    leaveLabel(q) {
+        return q.leave_type==='Incentive day'?'Incentive days':'Workday holiday';
+    }
+
     draft(q) {
         const subject='Holiday request | '+q.ref+' | '+q.employee_name.replace(/[\r\n]/g,' ');
-        const body=['Hi Gavi,','','Please review my annual leave request.',
+        const body=['Hi Gavi,','','Please review my leave request.',
             'Employee: '+q.employee_name,'Reference: '+q.ref,'Dates: '+this.leaveDates(q),
+            'Leave type: '+this.leaveLabel(q),
+            ...(q.request_reason?['Reason: '+q.request_reason]:[]),
             'Scheduled working days: '+q.days.length,'Submitted: '+this.leaveTime(q.submitted),
             '','Review in Master Rota: https://master-rota-nine.vercel.app/#'+q.ref,
             '','Thanks,',q.employee_name].join('\r\n');
@@ -2222,7 +2239,9 @@ class RotaMatrixManager {
             add(card,'p',this.leaveDates(q)+' · '+q.days.length+' working day'+(q.days.length===1?'':'s'),'font-semibold');
             add(card,'p',(admin?q.ref+' · ':'')+'Requested '+this.leaveTime(q.submitted),'text-xs text-slate-500');
             if(q.decided) add(card,'p',q.status+' '+this.leaveTime(q.decided),'text-xs text-slate-600');
-            if(q.reason) add(card,'p','Reason: '+q.reason,'break-words');
+            add(card,'p',this.leaveLabel(q),q.leave_type==='Incentive day'?'font-semibold text-teal-700':'font-semibold text-blue-800');
+            if(q.request_reason) add(card,'p','Request reason: '+q.request_reason,'break-words');
+            if(q.reason) add(card,'p','Rejection reason: '+q.reason,'break-words text-red-800');
             if(!admin&&pending) add(card,'a','Open email draft','inline-block text-blue-700 underline').href=this.draft(q);
             if(!admin||!pending) continue;
             const staff=this.coverageStaff();
@@ -2287,12 +2306,12 @@ class RotaMatrixManager {
             if(!reason) return;
             if(reason.length>500) return alert('Please shorten the reason to 500 characters.');
         } else if(!confirm((low?'Below minimum staffing on '+low+' day(s). Override and approve?\n':'Approve holiday?\n')+
-            q.employee_name+' · '+this.leaveDates(q)+' · '+q.days.length+' working day(s)')) return;
+            q.employee_name+' · '+this.leaveLabel(q)+' · '+this.leaveDates(q)+' · '+q.days.length+' working day(s)')) return;
         this.deciding=true;
         try {
-            const result=await this.rotaRPC(op,{ref:q.ref,version:this.reviewVersion,pin:this.state.adminPin,reason});
+            const result=await this.rotaRPC(op,{ref:q.ref,leave_type:q.leave_type,version:this.reviewVersion,pin:this.state.adminPin,reason});
             if(result.status==='Approved') {
-                q.days.forEach(date=>this.state.shifts[q.employee+'_'+date]='Holiday');
+                q.days.forEach(date=>this.state.shifts[q.employee+'_'+date]=result.leave_type||'Holiday');
                 this.rotaVersion=result.version;
                 this.lastSavedSnapshot=this.getSaveSnapshot();
                 this.render();
@@ -2366,7 +2385,7 @@ class RotaMatrixManager {
             <div class="overflow-x-auto"><table class="w-full text-sm">
             <thead class="bg-slate-100 text-slate-700"><tr><th class="p-2 text-left">Leave type</th><th class="p-2">Added</th><th class="p-2">Taken</th><th class="p-2">Left</th></tr></thead>
             <tbody>
-            <tr class="border-b"><th class="py-3 px-2 text-left">Annual holiday</th>${cell(ha)}${cell(hu)}${cell(ha-hu,true)}</tr>
+            <tr class="border-b"><th class="py-3 px-2 text-left">Workday holiday</th>${cell(ha)}${cell(hu)}${cell(ha-hu,true)}</tr>
             <tr class="border-b"><th class="py-3 px-2 text-left">Incentive days</th>${cell(ia)}${cell(iu)}${cell(ia-iu,true)}</tr>
             <tr class="bg-blue-50"><th class="py-3 px-2 text-left">Combined total</th>${cell(ha+ia,true)}${cell(hu+iu,true)}${cell(ha+ia-hu-iu,true)}</tr>
             </tbody></table></div>`;

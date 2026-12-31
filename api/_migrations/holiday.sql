@@ -20,7 +20,11 @@ create table if not exists rota_private.attempts (who text primary key, since ti
 -- Route the old anonymous read/write path through the checked RPC.
 revoke all on public.rota_data from public, anon, authenticated;
 
-create or replace function public.master_rota_v1(op text, args jsonb default '{}') returns jsonb
+alter table rota_private.attempts enable row level security;
+alter table rota_private.requests enable row level security;
+revoke all on rota_private.attempts, rota_private.requests from public,anon,authenticated;
+create index if not exists requests_by_employee on rota_private.requests(employee,status,submitted desc);
+create or replace function rota_private.checked_rota(op text, args jsonb default '{}') returns jsonb
 language plpgsql security definer set search_path = pg_catalog,rota_private as $$
 declare
  r jsonb; ver text; emp text:=args->>'id'; pin text:=args->>'pin';
@@ -28,6 +32,8 @@ declare
  d date; last_d date; first_d date; days_list jsonb:='[]'; k text; sh text;
  yr text; used int; allowance numeric; proposed jsonb; history jsonb; now_uk date:=(now() at time zone 'Europe/London')::date;
 begin
+ -- This app uses its own PIN accounts, never a Supabase Auth identity.
+ if auth.uid() is not null then return '{"error":"Use the Master Rota PIN session."}'; end if;
  if op is null then return '{"error":"Action required."}'; end if;
  if op in ('submit','approve','reject','save') then
    select data::jsonb into r from public.rota_data where id=1 for update;
@@ -122,7 +128,14 @@ begin
  update requests set status='Approved',decided=now() where ref=req.ref;
  return jsonb_build_object('status','Approved','version',md5(r::text));
 end $$;
-revoke all on function public.master_rota_v1(text,jsonb) from public;
-grant execute on function public.master_rota_v1(text,jsonb) to anon,authenticated;
+revoke all on function rota_private.checked_rota(text,jsonb) from public;
+grant usage on schema rota_private to anon;
+grant execute on function rota_private.checked_rota(text,jsonb) to anon;
+create or replace function public.master_rota_v1(op text,args jsonb default '{}') returns jsonb
+language sql security invoker set search_path = '' as $$
+ select rota_private.checked_rota(op,args)
+$$;
+revoke all on function public.master_rota_v1(text,jsonb) from public,authenticated;
+grant execute on function public.master_rota_v1(text,jsonb) to anon;
 notify pgrst,'reload schema';
 commit;

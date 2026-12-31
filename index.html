@@ -1032,6 +1032,7 @@
                     </div>
                     <p class="text-xs text-slate-500 mt-1">Select the same date twice for one day.</p>
                 </section>
+                <p id="weekend-balance" class="rounded-lg bg-indigo-50 px-3 py-2 font-medium text-indigo-900" aria-live="polite"></p>
                 <div id="leave-weekends"></div>
                 <p id="leave-total" class="text-sm font-semibold text-slate-700" aria-live="polite"></p>
                 <label class="block">Reason <span class="text-slate-500">(optional)</span>
@@ -2163,6 +2164,7 @@ class RotaMatrixManager {
     resetLeaveRequest() {
         this.loginToken=null;
         document.getElementById('leave-weekends').replaceChildren();
+        document.getElementById('weekend-balance').textContent='';
         this.weekendDays=[];
         const form=document.getElementById('leave-request');
         form.hidden=true;
@@ -2209,6 +2211,9 @@ class RotaMatrixManager {
         const first=this.leaveMonth,grid=document.getElementById('leave-days');
         document.getElementById('leave-month').textContent=first.toLocaleDateString('en-GB',{month:'long',year:'numeric',timeZone:'UTC'});
         document.getElementById('leave-prev').disabled=first.toISOString().slice(0,7)<=this.leaveToday.slice(0,7);
+        const quarter=this.quarterLabel(first.toISOString().slice(0,10));
+        const used=[...this.reservedWeekends()].filter(k=>this.quarterLabel(k)===quarter).length;
+        document.getElementById('weekend-balance').textContent='Don’t work weekends · '+quarter+' · '+used+' of 2 used · '+(2-used)+' left';
         grid.replaceChildren();
         for(let day=new Date(first);day.getUTCMonth()===first.getUTCMonth();day.setUTCDate(day.getUTCDate()+1)) {
             const iso=day.toISOString().slice(0,10),b=document.createElement('button');
@@ -2234,6 +2239,17 @@ class RotaMatrixManager {
         return date.toISOString().slice(0,10);
     }
 
+    quarterLabel(s) {
+        return 'Q'+Math.ceil(Number(s.slice(5,7))/3)+' '+s.slice(0,4);
+    }
+
+    reservedWeekends() {
+        const used=new Set();
+        for(const q of this.personal.requests) if(q.status!=='Rejected')
+            for(const iso of q.weekend_days||[]) used.add(this.weekendKey(iso));
+        return used;
+    }
+
     leaveOptions() {
         const form=document.getElementById('leave-request');
         const {start,end,leave_type}=form.elements;
@@ -2248,22 +2264,18 @@ class RotaMatrixManager {
         if(Date.parse(end.value)-Date.parse(start.value)>365*86400000) {
             total.textContent='Select a range of up to 366 days.';return;
         }
-        const groups=new Map(),used=new Set();
-        for(const q of this.personal.requests) if(q.status!=='Rejected')
-            for(const iso of q.weekend_days||[]) used.add(this.weekendKey(iso));
-        const quarter=s=>s.slice(0,4)+' Q'+Math.ceil(Number(s.slice(5,7))/3);
-        let count=0;
+        const groups=new Map(),used=this.reservedWeekends(),working=new Set();
+        const quarter=s=>this.quarterLabel(s);
         for(let d=new Date(start.value);d.toISOString().slice(0,10)<=end.value;d.setUTCDate(d.getUTCDate()+1)){
             const iso=d.toISOString().slice(0,10),shift=this.personal.shifts[this.verifiedBalanceMemberId+'_'+iso];
-            if(!this.isWorkingShift(shift)||this.defaultOffShifts.includes(shift)) continue;
-            count++;
-            if(d.getUTCDay()===6||d.getUTCDay()===0){
+            if(this.isWorkingShift(shift)&&!this.defaultOffShifts.includes(shift)) working.add(iso);
+            if((!shift||working.has(iso))&&(d.getUTCDay()===6||d.getUTCDay()===0)){
                 const sat=this.weekendKey(iso);
                 if(!groups.has(sat)) groups.set(sat,[]);
                 groups.get(sat).push(iso);
             }
         }
-        if(!count){total.textContent='No scheduled working days in this range.';return;}
+        if(!working.size&&!groups.size){total.textContent='No scheduled shifts or blank weekend dates in this range.';return;}
         const choices=[];
         const update=()=>{
             const selected=new Set(used);
@@ -2274,18 +2286,20 @@ class RotaMatrixManager {
             for(const {input,sat,info} of choices){
                 const taken=[...selected].filter(k=>quarter(k)===quarter(sat)).length;
                 input.disabled=!selected.has(sat)&&taken>=2;
-                info.textContent=quarter(sat)+' · '+taken+' of 2 weekends used'+(input.disabled?' · Limit reached':'');
+                info.textContent=quarter(sat)+' · '+taken+' of 2 weekends including selection · '+(2-taken)+' left'+(input.disabled?' · Limit reached':'');
             }
-            const charged=count-this.weekendDays.length;
+            const charged=working.size-this.weekendDays.filter(day=>working.has(day)).length;
             leave_type.disabled=!charged;
-            total.textContent='Days deducted on approval: '+charged+' · Don’t work: '+this.weekendDays.length;
-            submit.disabled=false;
+            const weekends=choices.filter(c=>c.input.checked).length;
+            total.textContent='Days deducted on approval: '+charged+' · Don’t work: '+weekends+' weekend'+(weekends===1?'':'s');
+            submit.disabled=!charged&&!weekends;
+            if(submit.disabled) total.textContent='Tick an available weekend to request Don’t work.';
         };
         if(groups.size) {
             box.className='space-y-2 rounded-xl bg-slate-50 p-3';
             const help=document.createElement('p');
             help.className='text-xs text-slate-600';
-            help.textContent='Tick a weekend to use Don’t work instead of leave. Two weekends per calendar quarter, including pending requests. Saturday determines the quarter.';
+            help.textContent='Tick a weekend to mark blank or working dates as Don’t work. Unticked blank dates stay blank. Pending and approved requests count in Saturday’s quarter.';
             box.append(help);
         } else box.className='';
         for(const [sat,dates] of groups){
@@ -2293,7 +2307,7 @@ class RotaMatrixManager {
             label.className='block font-medium';
             input.type='checkbox';input.className='mr-2';input.onchange=update;
             info.className='block ml-5 text-xs text-slate-600 font-normal';
-            label.append(input,'Don’t work · '+this.leaveDates({first_day:dates[0],last_day:dates.at(-1)}),info);
+            label.append(input,'Don’t work weekend · '+this.leaveDates({first_day:dates[0],last_day:dates.at(-1)}),info);
             box.append(label);
             choices.push({input,sat,dates,info});
         }
@@ -2322,7 +2336,7 @@ class RotaMatrixManager {
             'Leave type: '+this.leaveLabel(q),
             'Reason: '+(q.request_reason||'Not provided'),
             ...(q.weekend_days?.length?['Don’t work: '+this.weekendSummary(q)]:[]),
-            'Scheduled working days: '+q.days.length,'Submitted: '+this.leaveTime(q.submitted),
+            'Leave days: '+(q.days.length-(q.weekend_days||[]).length),'Submitted: '+this.leaveTime(q.submitted),
             '','Review in Master Rota: https://master-rota-nine.vercel.app/#'+q.ref,
             '','Thanks,',q.employee_name].join('\r\n');
         return 'mailto:ilangavi.ayengarane@verisure.co.uk?subject='+encodeURIComponent(subject)+'&body='+encodeURIComponent(body);
@@ -2370,7 +2384,7 @@ class RotaMatrixManager {
             const title=add(card,'div','','flex flex-wrap items-center justify-between gap-2');
             add(title,'strong',admin?q.employee_name:q.ref);
             add(title,'span',q.status,'rounded-full px-3 py-1 text-xs font-semibold '+(pending?'bg-amber-100 text-amber-900':q.status==='Approved'?'bg-emerald-100 text-emerald-900':'bg-red-100 text-red-900'));
-            add(card,'p',this.leaveDates(q)+' · '+q.days.length+' working day'+(q.days.length===1?'':'s'),'font-semibold');
+            add(card,'p',this.leaveDates(q)+' · '+q.days.length+' requested date'+(q.days.length===1?'':'s'),'font-semibold');
             add(card,'p',(admin?q.ref+' · ':'')+'Requested '+this.leaveTime(q.submitted),'text-xs text-slate-500');
             if(q.decided) add(card,'p',q.status+' '+this.leaveTime(q.decided),'text-xs text-slate-600');
             add(card,'p',this.leaveLabel(q),q.leave_type==='Incentive day'?'font-semibold text-teal-700':'font-semibold text-blue-800');
@@ -2441,7 +2455,7 @@ class RotaMatrixManager {
             if(!reason) return;
             if(reason.length>500) return alert('Please shorten the reason to 500 characters.');
         } else if(!confirm((low?'Below minimum staffing on '+low+' day(s). Override and approve?\n':'Approve holiday?\n')+
-            q.employee_name+' · '+this.leaveLabel(q)+' · '+this.leaveDates(q)+' · '+q.days.length+' working day(s)')) return;
+            q.employee_name+' · '+this.leaveLabel(q)+' · '+this.leaveDates(q)+' · '+q.days.length+' requested date(s)')) return;
         this.deciding=true;
         try {
             const result=await this.rotaRPC(op,{ref:q.ref,leave_type:q.leave_type,weekend_days:q.weekend_days||[],version:this.reviewVersion,pin:this.state.adminPin,reason});

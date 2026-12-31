@@ -1436,7 +1436,7 @@ class RotaMatrixManager {
                 const select = document.createElement('select');
                 select.className = 'rota-select';
                 select.disabled = !this.state.isAdmin;
-                this.addShiftOptions(select, value);
+                this.addShiftOptions(select, value, true);
                 select.addEventListener('change', () => {
                     this.handleCellChange(member.id, dateString, select.value, select);
                 });
